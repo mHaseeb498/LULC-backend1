@@ -18,8 +18,6 @@ from tensorflow.keras.layers import (
 from tensorflow.keras.models import Model
 from tensorflow.keras.regularizers import l2
 
-# ── Rebuild the exact same architecture from model.py ────────────────────
-
 INPUT_SHAPE = (None, None, 3)
 IMAGE_SIZE  = (64, 64)
 NUM_CLASSES = 10
@@ -33,7 +31,6 @@ std  = [0.229, 0.224, 0.225]
 variance = [s**2 for s in std]
 x = Normalization(mean=mean, variance=variance)(x)
 
-# ── Efficient block ───────────────────────────────────────────────────────
 def efficient_block(x, filters):
     shortcut = x
     x = DepthwiseConv2D(3, padding='same',
@@ -57,7 +54,6 @@ e = GlobalAveragePooling2D()(e)
 e = Dense(64, activation='relu')(e)
 e = Dropout(0.3)(e)
 
-# ── Residual block ────────────────────────────────────────────────────────
 def residual_block(x, filters):
     shortcut = x
     x = Conv2D(filters, 3, padding='same',
@@ -81,9 +77,8 @@ r = GlobalAveragePooling2D()(r)
 r = Dense(64, activation='relu')(r)
 r = Dropout(0.3)(r)
 
-# ── Vision Transformer ────────────────────────────────────────────────────
 PATCH_SIZE      = 16
-NUM_PATCHES     = (64 // PATCH_SIZE) ** 2   # 16
+NUM_PATCHES     = (64 // PATCH_SIZE) ** 2
 PROJECTION_DIM  = 48
 NUM_HEADS       = 2
 TRANSFORMER_UNITS = 96
@@ -112,9 +107,9 @@ class Patches(tf.keras.layers.Layer):
 class PatchEncoder(tf.keras.layers.Layer):
     def __init__(self, num_patches, projection_dim, **kwargs):
         super().__init__(**kwargs)
-        self.num_patches   = num_patches
+        self.num_patches    = num_patches
         self.projection_dim = projection_dim
-        self.projection        = Dense(projection_dim)
+        self.projection         = Dense(projection_dim)
         self.position_embedding = Embedding(num_patches, projection_dim)
 
     def call(self, patches):
@@ -127,8 +122,7 @@ class PatchEncoder(tf.keras.layers.Layer):
                     'projection_dim': self.projection_dim})
         return cfg
 
-# Use the same x that went through Resizing + Normalization
-vit_input = x   # shape (B, 64, 64, 3) after normalization
+vit_input = x
 
 patches = Patches(PATCH_SIZE)(vit_input)
 encoded = PatchEncoder(NUM_PATCHES, PROJECTION_DIM)(patches)
@@ -148,7 +142,6 @@ vit = GlobalAveragePooling1D()(vit)
 vit = Dense(64, activation='relu')(vit)
 vit = Dropout(0.3)(vit)
 
-# ── Fusion ────────────────────────────────────────────────────────────────
 combined = Concatenate()([e, r, vit])
 out = Dense(128, activation='relu')(combined)
 out = BatchNormalization()(out)
@@ -158,15 +151,9 @@ outputs = Dense(NUM_CLASSES, activation='softmax')(out)
 
 _arch = Model(inputs, outputs)
 
-# ── Load weights from best_model.h5 ──────────────────────────────────────
-WEIGHTS_PATH = os.path.join(
-    os.path.dirname(__file__), '..', 'lulc_app', 'assets', 'models',
-    'output_20260411_223819', 'best_model.h5'
-)
-CLASS_NAMES_PATH = os.path.join(
-    os.path.dirname(__file__), '..', 'lulc_app', 'assets', 'models',
-    'class_names.txt'
-)
+# ── Fixed Paths ──────────────────────────────────────────────────────────
+WEIGHTS_PATH = os.path.join(os.path.dirname(__file__), 'models', 'best_model.h5')
+CLASS_NAMES_PATH = os.path.join(os.path.dirname(__file__), 'models', 'class_names.txt')
 IMG_SIZE = (64, 64)
 
 print('Loading weights...')
@@ -179,77 +166,59 @@ with open(CLASS_NAMES_PATH, 'r') as f:
 
 print(f'Classes ({len(CLASS_NAMES)}): {CLASS_NAMES}')
 
-# ── Flask app ─────────────────────────────────────────────────────────────
 app = Flask(__name__)
-
 
 def preprocess(image_bytes: bytes) -> np.ndarray:
     img = Image.open(io.BytesIO(image_bytes)).convert('RGB')
     img = img.resize(IMG_SIZE, Image.BILINEAR)
     arr = np.array(img, dtype=np.float32) / 255.0
-    return np.expand_dims(arr, axis=0)  # (1, 64, 64, 3)
-
+    return np.expand_dims(arr, axis=0)
 
 @app.route('/classify', methods=['POST'])
 def classify():
     if 'image' not in request.files:
         return jsonify({'success': False, 'message': 'No image provided'}), 400
-
     image_bytes = request.files['image'].read()
-
     try:
         inp   = preprocess(image_bytes)
-        preds = _model.predict(inp, verbose=0)[0]  # (10,)
-
+        preds = _model.predict(inp, verbose=0)[0]
         pred_idx   = int(np.argmax(preds))
         confidence = float(preds[pred_idx])
         label      = CLASS_NAMES[pred_idx]
-
         top3_idx = np.argsort(preds)[::-1][:3]
         top_results = [
             {'label': CLASS_NAMES[i],
              'confidence': round(float(preds[i]) * 100, 1)}
             for i in top3_idx
         ]
-
         return jsonify({
             'success':     True,
             'label':       label,
             'confidence':  round(confidence * 100, 1),
             'top_results': top_results,
         })
-
     except Exception as e:
         return jsonify({'success': False, 'message': str(e)}), 500
-
 
 @app.route('/', methods=['GET'])
 def index():
     return jsonify({
         'success': True,
         'message': 'Welcome to the LULC classification API.',
-        'endpoints': {
-            'classify': '/classify',
-            'history': '/history',
-            'health': '/health'
-        }
+        'endpoints': {'classify': '/classify', 'history': '/history', 'health': '/health'}
     })
-
 
 @app.route('/favicon.ico')
 def favicon():
     return '', 204
 
-
 @app.route('/history', methods=['GET'])
 def history():
     return jsonify({'success': True, 'results': []})
 
-
 @app.route('/health', methods=['GET'])
 def health():
     return jsonify({'status': 'ok', 'classes': CLASS_NAMES})
-
 
 if __name__ == '__main__':
     app.run(host='0.0.0.0', port=5000, debug=False)
